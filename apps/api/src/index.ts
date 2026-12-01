@@ -7,7 +7,7 @@ import { prisma } from "./db";
 import { chargeWeeklyFloor, chargeWeeklyFloorIfDue } from "./accounting";
 import { repairCommissions } from "./commission-repair";
 import { syncGroupMembership } from "./group-removal";
-import { hasStoredSession, onSocketGroupMessage, startWhatsAppSocket } from "./whatsapp-socket";
+import { ensureWhatsAppSocket, onSocketGroupMessage, stopWhatsAppSocket } from "./whatsapp-socket";
 import { router } from "./routes";
 import { pruneGroupMessages } from "./message-store";
 import { enqueueIncomingWebhook, replayRecentMessages, retryPendingWhatsAppEvents, sweepUnauthorizedMessages } from "./whatsapp";
@@ -113,11 +113,14 @@ void chargeWeeklyFloorIfDue().catch((error: unknown) => {
 
 // Group messages from the linked WhatsApp socket are stored and processed through the message inbox.
 onSocketGroupMessage(enqueueIncomingWebhook);
-void hasStoredSession()
-  .then((linked) => (linked ? startWhatsAppSocket() : undefined))
-  .catch((error: unknown) => {
+// Restores the saved WhatsApp session now, and every minute after that whenever the link is down.
+const keepWhatsAppLinked = () => {
+  void ensureWhatsAppSocket().catch((error: unknown) => {
     console.error("Could not restore the WhatsApp socket session:", error);
   });
+};
+keepWhatsAppLinked();
+cron.schedule("* * * * *", keepWhatsAppLinked);
 
 const server = app.listen(config.port, () => {
   console.log(`Take & Go API listening on port ${config.port}`);
@@ -144,6 +147,8 @@ const server = app.listen(config.port, () => {
 });
 
 async function shutdown(): Promise<void> {
+  // Let go of the WhatsApp session first so the new server takes it over cleanly.
+  stopWhatsAppSocket();
   server.close();
   await prisma.$disconnect();
 }

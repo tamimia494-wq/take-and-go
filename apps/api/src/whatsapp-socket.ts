@@ -75,7 +75,7 @@ export function getSocketState(): { status: SocketStatus; qr: string | null; pho
 
 export class WhatsAppNotConnectedError extends Error {
   constructor() {
-    super("WhatsApp is not linked or not connected. Link the bot number from the admin dashboard (QR).");
+    super("واتساب غير متصل حالياً. النظام يعيد الاتصال تلقائياً خلال دقيقة؛ إذا ظهر رمز QR في قسم «ربط واتساب» امسحه من جوال البوت.");
     this.name = "WhatsAppNotConnectedError";
   }
 }
@@ -176,17 +176,89 @@ export async function hasStoredSession(): Promise<boolean> {
   }
 }
 
+// Reconnection. The bot must stay linked: every drop is retried with a growing delay, a failed start is retried, and
+// a watchdog restarts the link whenever a saved session exists but nothing is connected. Two things are handled
+// apart because they used to unlink the bot:
+// - During a deploy Railway runs the old and new server together on the same session. WhatsApp then drops one of
+//   them as "replaced" (440). Reconnecting at once made the two kick each other and write the encryption keys at the
+//   same time, which corrupted them. A replaced server now waits, and a server that is shutting down never reconnects.
+// - "Logged out" (401) can come once from that kind of clash. The session is only wiped after several in a row.
+let shuttingDown = false;
+let failedAttempts = 0;
+let consecutiveLoggedOut = 0;
+let connectingSince: number | null = null;
+const REPLACED_WAIT_MS = 2 * 60_000;
+const LOGGED_OUT_CONFIRMATIONS = 3;
+
+function scheduleReconnect(delayMs: number): void {
+  if (shuttingDown) return;
+  if (reconnectTimer) clearTimeout(reconnectTimer);
+  reconnectTimer = setTimeout(() => {
+    reconnectTimer = null;
+    status = "not_linked";
+    void startWhatsAppSocket();
+  }, delayMs);
+}
+
+/** 3s, 6s, 12s ... up to a minute. */
+function backoffMs(): number {
+  failedAttempts += 1;
+  return Math.min(60_000, 3_000 * 2 ** Math.min(failedAttempts - 1, 5));
+}
+
 export async function startWhatsAppSocket(): Promise<void> {
-  if (socket || status === "connecting") return;
+  if (shuttingDown || socket || status === "connecting") return;
   status = "connecting";
+  connectingSince = Date.now();
   lastError = null;
   try {
     baileys ??= await importEsm("@whiskeysockets/baileys");
     await connect(baileys);
   } catch (error) {
     status = "not_linked";
+    connectingSince = null;
     lastError = error instanceof Error ? error.message : String(error);
-    console.error("WhatsApp socket could not start:", error);
+    console.error("WhatsApp socket could not start; retrying:", error);
+    scheduleReconnect(backoffMs());
+  }
+}
+
+/**
+ * Runs every minute: brings the link back when a session is saved but the bot is not connected and no retry is
+ * pending, and restarts a connection attempt that has hung for over three minutes.
+ */
+export async function ensureWhatsAppSocket(): Promise<void> {
+  if (shuttingDown || reconnectTimer || status === "connected" || status === "waiting_for_qr" || status === "logged_out") return;
+  if (status === "connecting") {
+    if (connectingSince && Date.now() - connectingSince > 3 * 60_000) {
+      console.warn("WhatsApp connection attempt hung; starting it again.");
+      const stuck = socket;
+      socket = null;
+      status = "not_linked";
+      connectingSince = null;
+      try {
+        stuck?.end(undefined);
+      } catch {
+        // The hung socket may already be gone.
+      }
+      void startWhatsAppSocket();
+    }
+    return;
+  }
+  if (await hasStoredSession()) await startWhatsAppSocket();
+}
+
+/** Closes the link without logging out, so the next server picks up the same session. Used on shutdown. */
+export function stopWhatsAppSocket(): void {
+  shuttingDown = true;
+  if (reconnectTimer) clearTimeout(reconnectTimer);
+  reconnectTimer = null;
+  const current = socket;
+  socket = null;
+  try {
+    current?.end(undefined);
+  } catch {
+    // Already closed.
   }
 }
 
@@ -230,28 +302,43 @@ async function connect(lib: Baileys): Promise<void> {
     }
     if (update.connection === "open") {
       status = "connected";
+      connectingSince = null;
+      failedAttempts = 0;
+      consecutiveLoggedOut = 0;
       lastQr = null;
       lastError = null;
       console.info(`WhatsApp socket connected as ${getSocketState().phone ?? "unknown"}.`);
     }
     if (update.connection === "close") {
-      if (socket === sock) socket = null;
+      // A socket that was already replaced or stopped must not touch the current one.
+      if (socket !== sock && socket !== null) return;
+      socket = null;
+      connectingSince = null;
       const code = (update.lastDisconnect?.error as { output?: { statusCode?: number } } | undefined)?.output?.statusCode;
       lastError = update.lastDisconnect?.error?.message ?? null;
+      if (shuttingDown) return;
       if (code === lib.DisconnectReason.loggedOut) {
-        status = "logged_out";
-        lastQr = null;
-        void prisma.whatsAppAuthKey.deleteMany({}).catch(() => undefined);
-        console.warn("WhatsApp socket was logged out from the phone; link it again from the dashboard.");
+        consecutiveLoggedOut += 1;
+        if (consecutiveLoggedOut >= LOGGED_OUT_CONFIRMATIONS) {
+          status = "logged_out";
+          lastQr = null;
+          void prisma.whatsAppAuthKey.deleteMany({}).catch(() => undefined);
+          console.warn("WhatsApp confirmed the bot was logged out from the phone; link it again from the dashboard.");
+          return;
+        }
+        console.warn(`WhatsApp answered "logged out" (${consecutiveLoggedOut}/${LOGGED_OUT_CONFIRMATIONS}); trying again before unlinking.`);
+        status = "connecting";
+        scheduleReconnect(15_000);
+        return;
+      }
+      if (code === lib.DisconnectReason.connectionReplaced) {
+        console.warn("WhatsApp session was taken over by another server (deploy); waiting before reconnecting.");
+        status = "connecting";
+        scheduleReconnect(REPLACED_WAIT_MS);
         return;
       }
       status = "connecting";
-      if (reconnectTimer) clearTimeout(reconnectTimer);
-      reconnectTimer = setTimeout(() => {
-        reconnectTimer = null;
-        status = "not_linked";
-        void startWhatsAppSocket();
-      }, 3_000);
+      scheduleReconnect(code === lib.DisconnectReason.restartRequired ? 1_000 : backoffMs());
     }
   });
 
