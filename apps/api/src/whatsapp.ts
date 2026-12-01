@@ -354,7 +354,8 @@ async function recoverJobsAndRepliesFromHistory(
 ): Promise<{ jobsRecorded: number; repliesRecorded: number }> {
   const groupId = config.whatsappGroupId;
   if (!groupId) return { jobsRecorded: 0, repliesRecorded: 0 };
-  const oldestTimestamp = Date.now() / 1000 - 60 * 60 * 60;
+  // Recovery only records and charges, never deletes, so it reaches back further than the 60-hour delete window.
+  const oldestTimestamp = Date.now() / 1000 - 14 * 24 * 60 * 60;
   const messages = history
     .filter((entry) => stringValue(entry.type) === "incoming" && entry.isDeleted !== true)
     .filter((entry) => (stringValue(entry.typeMessage) ?? "") !== "reactionMessage")

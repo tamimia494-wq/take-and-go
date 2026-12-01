@@ -2,12 +2,12 @@ import { Prisma } from "@prisma/client";
 import { prisma } from "./db";
 
 // Baileys only delivers messages as they arrive and keeps no history, so every group message the link sees is kept
-// here for 3 days, in the journal shape the recovery code reads: idMessage, senderId, timestamp, typeMessage,
+// here for 7 days, in the journal shape the recovery code reads: idMessage, senderId, timestamp, typeMessage,
 // textMessage, quotedMessage.stanzaId and reactionMessageData.
 
 export type JournalRecord = Record<string, unknown>;
 
-const KEEP_MS = 3 * 24 * 60 * 60_000;
+const KEEP_MS = 7 * 24 * 60 * 60_000;
 
 export async function saveGroupMessage(id: string, participant: string, timestamp: number, record: JournalRecord): Promise<void> {
   await prisma.whatsAppMessage.upsert({

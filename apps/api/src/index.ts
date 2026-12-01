@@ -7,7 +7,7 @@ import { prisma } from "./db";
 import { chargeWeeklyFloor, chargeWeeklyFloorIfDue } from "./accounting";
 import { repairCommissions } from "./commission-repair";
 import { syncGroupMembership } from "./group-removal";
-import { ensureWhatsAppSocket, onSocketGroupMessage, stopWhatsAppSocket } from "./whatsapp-socket";
+import { ensureWhatsAppSocket, onSocketGroupMessage, onSocketHistorySynced, stopWhatsAppSocket } from "./whatsapp-socket";
 import { router } from "./routes";
 import { pruneGroupMessages } from "./message-store";
 import { enqueueIncomingWebhook, replayRecentMessages, retryPendingWhatsAppEvents, sweepUnauthorizedMessages } from "./whatsapp";
@@ -113,6 +113,20 @@ void chargeWeeklyFloorIfDue().catch((error: unknown) => {
 
 // Group messages from the linked WhatsApp socket are stored and processed through the message inbox.
 onSocketGroupMessage(enqueueIncomingWebhook);
+// Missed messages that WhatsApp sends as history are recovered and charged once the batch stops arriving.
+let historyRecoveryTimer: NodeJS.Timeout | null = null;
+onSocketHistorySynced(() => {
+  if (historyRecoveryTimer) clearTimeout(historyRecoveryTimer);
+  historyRecoveryTimer = setTimeout(() => {
+    historyRecoveryTimer = null;
+    void repairCommissions(5000)
+      .then((result) => console.info(
+        `History commission recovery: ${result.history?.jobsRecorded ?? 0} jobs, ${result.history?.repliesRecorded ?? 0} replies, ` +
+        `${result.history?.approvalsRecorded ?? 0} likes recovered; charged ${result.likedCharged.length}.`
+      ))
+      .catch((error: unknown) => console.error("History commission recovery failed:", error));
+  }, 30_000);
+});
 // Restores the saved WhatsApp session now, and every minute after that whenever the link is down.
 const keepWhatsAppLinked = () => {
   void ensureWhatsAppSocket().catch((error: unknown) => {

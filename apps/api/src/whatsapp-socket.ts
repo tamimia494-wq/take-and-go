@@ -28,6 +28,7 @@ let lastQr: string | null = null;
 let lastError: string | null = null;
 let reconnectTimer: NodeJS.Timeout | null = null;
 let incomingHandler: ((webhook: IncomingWebhook) => Promise<void>) | null = null;
+let historyHandler: ((stored: number) => void) | null = null;
 const participantByMessageId = new Map<string, string>();
 
 type SocketLogger = {
@@ -52,6 +53,11 @@ const quietLogger: SocketLogger = {
 
 export function onSocketGroupMessage(handler: (webhook: IncomingWebhook) => Promise<void>): void {
   incomingHandler = handler;
+}
+
+/** Called after WhatsApp sent missed group messages as history, with how many were stored. */
+export function onSocketHistorySynced(handler: (stored: number) => void): void {
+  historyHandler = handler;
 }
 
 /** The sender of a group message is needed to delete it for everyone. */
@@ -389,6 +395,16 @@ async function connect(lib: Baileys): Promise<void> {
     }
   });
 
+  sock.ev.on("messaging-history.set", ({ messages }) => {
+    void storeHistory(lib, messages)
+      .then((stored) => {
+        if (!stored) return;
+        console.info(`WhatsApp history: stored ${stored} group messages and reactions for recovery.`);
+        historyHandler?.(stored);
+      })
+      .catch((error: unknown) => console.error("WhatsApp history could not be stored:", error));
+  });
+
   sock.ev.on("messages.upsert", ({ messages, type }) => {
     if (type !== "notify" && type !== "append") return;
     for (const message of messages) {
@@ -405,17 +421,23 @@ async function connect(lib: Baileys): Promise<void> {
 
 /** Keeps the message in the store first, so recovery can find it, then hands it to the processing pipeline. */
 async function handleUpsert(lib: Baileys, message: WAMessage): Promise<void> {
+  const webhook = await storeMessage(lib, message);
+  if (webhook && incomingHandler) await incomingHandler(webhook);
+}
+
+/** Saves one group message in the store in the journal shape recovery reads. Returns it as a webhook, or null. */
+async function storeMessage(lib: Baileys, message: WAMessage): Promise<IncomingWebhook | null> {
   const key = message.key;
-  if (!config.whatsappGroupId || key.remoteJid !== config.whatsappGroupId || !key.id) return;
+  if (!config.whatsappGroupId || key.remoteJid !== config.whatsappGroupId || !key.id) return null;
   const protocol = lib.normalizeMessageContent(message.message)?.protocolMessage;
   if (protocol) {
     if (protocol.type === lib.proto.Message.ProtocolMessage.Type.REVOKE && protocol.key?.id) {
       await markGroupMessageDeleted(protocol.key.id);
     }
-    return;
+    return null;
   }
   const webhook = toIncomingWebhook(lib, message);
-  if (!webhook) return;
+  if (!webhook) return null;
   const data = webhook.messageData;
   const text = (data.textMessageData as { textMessage?: string } | undefined)?.textMessage;
   const timestamp = webhook.timestamp ?? Math.floor(Date.now() / 1000);
@@ -430,7 +452,41 @@ async function handleUpsert(lib: Baileys, message: WAMessage): Promise<void> {
     ...(data.reactionMessageData ? { reactionMessageData: data.reactionMessageData } : {}),
     ...(data.hasMention ? { hasMention: true } : {})
   });
-  if (incomingHandler) await incomingHandler(webhook);
+  return webhook;
+}
+
+/**
+ * Messages WhatsApp sends as history (after linking again, or after a long gap) never come as live messages. They
+ * are stored with the reactions WhatsApp attaches to them, and recovery records their orders, replies and likes and
+ * charges the commissions. Nothing from history is deleted or answered.
+ */
+async function storeHistory(lib: Baileys, messages: WAMessage[]): Promise<number> {
+  let stored = 0;
+  for (const message of messages) {
+    if (message.key.remoteJid !== config.whatsappGroupId || !message.key.id) continue;
+    try {
+      if (await storeMessage(lib, message)) stored += 1;
+      for (const [index, reaction] of (message.reactions ?? []).entries()) {
+        const senderId = (reaction.key as { participantPn?: string | null } | null | undefined)?.participantPn ?? reaction.key?.participant ?? "";
+        if (!senderId || reaction.key?.fromMe) continue;
+        const reactionTimestamp = Math.floor(Number(reaction.senderTimestampMs ?? 0) / 1000) ||
+          Number(message.messageTimestamp ?? 0) || Math.floor(Date.now() / 1000);
+        const reactionId = reaction.key?.id ?? `${message.key.id}:reaction:${senderId}:${index}`;
+        await saveGroupMessage(reactionId, reaction.key?.participant ?? senderId, reactionTimestamp, {
+          type: "incoming",
+          idMessage: reactionId,
+          timestamp: reactionTimestamp,
+          senderId,
+          typeMessage: "reactionMessage",
+          reactionMessageData: { text: reaction.text ?? "", stanzaId: message.key.id }
+        });
+        stored += 1;
+      }
+    } catch (error) {
+      console.error(`Could not store history message ${message.key.id}:`, error);
+    }
+  }
+  return stored;
 }
 
 /** Converts a Baileys group message into the webhook shape the processing pipeline reads. */
