@@ -99,7 +99,8 @@ function whatsAppDropReason(link: WhatsAppLink): string {
     case 408:
     case 428: return "انقطع الاتصال بالإنترنت أو بواتساب، والنظام بيعيد المحاولة.";
     case 503: return "خدمة واتساب مش متاحة هلأ، والنظام بيعيد المحاولة.";
-    default: return link.error ? `آخر خطأ: ${link.error}` : "";
+    case 405: return "واتساب رفض نسخة البوت (قديمة). النظام بيجيب النسخة الحالية من واتساب وبيعيد المحاولة.";
+    default: return link.error ? `آخر خطأ: ${link.error}${link.code ? ` (رمز ${link.code})` : ""}` : "";
   }
 }
 type CommissionRepair = {

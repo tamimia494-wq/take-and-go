@@ -313,7 +313,13 @@ export async function logoutWhatsAppSocket(): Promise<void> {
 
 async function connect(lib: Baileys): Promise<void> {
   const { state, saveCreds } = await useDatabaseAuthState(lib);
-  const { version } = await lib.fetchLatestBaileysVersion().catch(() => ({ version: undefined }));
+  // WhatsApp refuses an outdated client with "Connection Failure" (405). The version Baileys ships, and the one on its
+  // GitHub page, fall behind; WhatsApp Web's own current version is read first.
+  const web = await lib.fetchLatestWaWebVersion({ timeout: 10_000 }).catch(() => null);
+  const { version } = web?.isLatest
+    ? web
+    : await lib.fetchLatestBaileysVersion().catch(() => ({ version: undefined }));
+  console.info(`WhatsApp socket connecting with web version ${version?.join(".") ?? "default"}.`);
   const sock = lib.default({
     auth: { creds: state.creds, keys: lib.makeCacheableSignalKeyStore(state.keys, quietLogger) },
     ...(version ? { version } : {}),
