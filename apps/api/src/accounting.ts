@@ -101,7 +101,7 @@ export async function processJobReaction(replyMessageId: string): Promise<Proces
       where: {
         id: reply.captain.id,
         status: "ACTIVE",
-        balanceFils: { gte: requiredCaptainReplyBalanceFils(reply.job.commissionFils) }
+        ...commissionDebitBalanceFilter(reply.job.commissionFils, false)
       },
       data: { balanceFils: { decrement: reply.job.commissionFils } }
     });
@@ -230,7 +230,8 @@ type SkippedApproval = { jobId: string; replyId: string; reason: string };
 async function chargeNextApprovedReply(
   tx: Prisma.TransactionClient,
   jobId: string,
-  skipped: SkippedApproval[]
+  skipped: SkippedApproval[],
+  allowNegativeBalance: boolean
 ): Promise<ApprovedReplyCharge | null> {
   const job = await tx.whatsAppJob.findUniqueOrThrow({ where: { id: jobId } });
   if (job.status !== JobStatus.PENDING) return null;
@@ -259,7 +260,7 @@ async function chargeNextApprovedReply(
       where: {
         id: reply.captainId,
         status: "ACTIVE",
-        balanceFils: { gte: requiredCaptainReplyBalanceFils(job.commissionFils) }
+        ...commissionDebitBalanceFilter(job.commissionFils, allowNegativeBalance)
       },
       data: { balanceFils: { decrement: job.commissionFils } }
     });
@@ -285,7 +286,14 @@ async function chargeNextApprovedReply(
 }
 
 /** Charges, for every pending job, the reply the owner approved with 👍 whose commission was never taken. */
-export async function chargeApprovedUnchargedReplies(tx: Prisma.TransactionClient): Promise<{
+export function commissionDebitBalanceFilter(amountFils: number, allowNegativeBalance: boolean): Prisma.CaptainWhereInput {
+  return allowNegativeBalance ? {} : { balanceFils: { gte: requiredCaptainReplyBalanceFils(amountFils) } };
+}
+
+export async function chargeApprovedUnchargedReplies(
+  tx: Prisma.TransactionClient,
+  allowNegativeBalance = false
+): Promise<{
   charged: ApprovedReplyCharge[];
   skipped: SkippedApproval[];
 }> {
@@ -301,7 +309,7 @@ export async function chargeApprovedUnchargedReplies(tx: Prisma.TransactionClien
   const charged: ApprovedReplyCharge[] = [];
   const skipped: SkippedApproval[] = [];
   for (const { jobId } of jobs) {
-    const result = await chargeNextApprovedReply(tx, jobId, skipped);
+    const result = await chargeNextApprovedReply(tx, jobId, skipped, allowNegativeBalance);
     if (result) charged.push(result);
   }
   return { charged, skipped };
@@ -409,7 +417,7 @@ export async function removeJobLike(replyMessageId: string): Promise<LikeRemoval
       where: { id: reply.jobId },
       data: { status: JobStatus.PENDING }
     });
-    const next = await chargeNextApprovedReply(tx, reply.jobId, []);
+    const next = await chargeNextApprovedReply(tx, reply.jobId, [], false);
     return next
       ? { result: "transferred", fromCaptainId: reply.captainId, toCaptainId: next.captainId, amountFils: next.amountFils }
       : { result: "released", fromCaptainId: reply.captainId, amountFils: reply.job.commissionFils };

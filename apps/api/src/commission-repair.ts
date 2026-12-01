@@ -52,9 +52,9 @@ export async function runCommissionAudit(db: Prisma.TransactionClient | typeof p
 
 /**
  * Takes every owner-liked commission that was never charged and completes any missing debit or credit of a charged
- * job. Runs on a schedule and from the admin dashboard; entries carry idempotency keys so repeated runs are safe.
+ * job. Scheduled runs preserve balance limits; an explicit admin repair may allow a negative balance.
  */
-export async function repairCommissions(historyCount = 300) {
+export async function repairCommissions(historyCount = 300, allowNegativeBalance = false) {
   let history: Awaited<ReturnType<typeof backfillReplyApprovalsFromHistory>> | null = null;
   let historyError: string | null = null;
   try {
@@ -65,7 +65,7 @@ export async function repairCommissions(historyCount = 300) {
   }
   const repaired = await prisma.$transaction(async (tx) => {
     const backlogDone = await tx.maintenanceRun.findUnique({ where: { id: LIKE_BACKLOG_RUN_ID } });
-    const likes = await chargeApprovedUnchargedReplies(tx);
+    const likes = await chargeApprovedUnchargedReplies(tx, allowNegativeBalance);
     if (!backlogDone) await tx.maintenanceRun.create({ data: { id: LIKE_BACKLOG_RUN_ID } });
     const audit = await runCommissionAudit(tx);
     const runAt = Date.now();
@@ -83,7 +83,7 @@ export async function repairCommissions(historyCount = 300) {
         where: { id: { in: [...netByCaptain.keys()] } },
         select: { id: true, balanceFils: true }
       });
-      if (balances.some((captain) => captain.balanceFils + (netByCaptain.get(captain.id) ?? 0) < 0)) {
+      if (!allowNegativeBalance && balances.some((captain) => captain.balanceFils + (netByCaptain.get(captain.id) ?? 0) < 0)) {
         insufficientJobs.push(issue.jobId);
         continue;
       }

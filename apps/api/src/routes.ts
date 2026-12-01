@@ -401,7 +401,7 @@ router.post("/admin/whatsapp/recover-24h", requireAuth("admin"), async (_req, re
     const history = await requestRecentGroupHistory(24);
     // Give the last batch a moment to be stored before recovery reads the store.
     await new Promise((resolve) => setTimeout(resolve, 3_000));
-    const repair = await repairCommissions(5000);
+    const repair = await repairCommissions(5000, true);
     res.json({ history, repair });
   } catch (error) {
     console.error("24-hour WhatsApp recovery failed:", error);
@@ -413,7 +413,7 @@ router.post("/admin/commission-audit/repair", requireAuth("admin"), async (_req,
   try {
     const whatsappHistory = await requestRecentGroupHistory(24);
     await new Promise((resolve) => setTimeout(resolve, 3_000));
-    const repair = await repairCommissions(5000);
+    const repair = await repairCommissions(5000, true);
     res.json({ ...repair, whatsappHistory });
   } catch (error) {
     console.error("Commission audit repair failed:", error);

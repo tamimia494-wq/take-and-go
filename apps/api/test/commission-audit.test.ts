@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
+import { commissionDebitBalanceFilter } from "../src/accounting";
 import { auditCommissionLedger } from "../src/commission-audit";
 
 const owner = { id: "owner", phone: "962790000001" };
@@ -18,6 +19,11 @@ const chargedEntries = [
   { reference: job.id, captainId: "rider", type: "ORDER_COMMISSION", amountFils: -1000 },
   { reference: job.id, captainId: owner.id, type: "ORDER_COMMISSION", amountFils: 1000 }
 ];
+
+test("admin repairs can debit below zero while normal charging keeps the reserved balance", () => {
+  assert.deepEqual(commissionDebitBalanceFilter(750, true), {});
+  assert.deepEqual(commissionDebitBalanceFilter(750, false), { balanceFils: { gte: 1250 } });
+});
 
 test("accepts matching debit and credit entries for a charged job", () => {
   assert.deepEqual(auditCommissionLedger([job], [owner], chargedEntries), []);
