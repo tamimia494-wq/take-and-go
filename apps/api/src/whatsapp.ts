@@ -418,7 +418,7 @@ async function recoverJobsAndRepliesFromHistory(
  * Recovers owner 👍 approvals and paired bot ❤️/👍 review markers from the group history.
  * Only the latest owner reaction on a reply counts, so a removed like or a later ❌ is not an approval.
  */
-export async function backfillReplyApprovalsFromHistory(count = 300): Promise<{
+export async function backfillReplyApprovalsFromHistory(count = 300, restoreDroppedLikes = false): Promise<{
   jobsRecorded: number;
   repliesRecorded: number;
   reactionsFound: number;
@@ -494,7 +494,9 @@ export async function backfillReplyApprovalsFromHistory(count = 300): Promise<{
     });
     if (!reply?.job.sourceSenderPhone || !samePhone(reply.job.sourceSenderPhone, actor)) continue;
     const likedAt = timestamp ? new Date(timestamp * 1000) : new Date();
-    if (reply.likeRemovedAt && reply.likeRemovedAt >= likedAt) continue;
+    // The one-time audit restores likes the system once dropped for a low balance: the owner's latest reaction is
+    // still 👍, and a like the owner removed or a ❌ is already ruled out above.
+    if (!restoreDroppedLikes && reply.likeRemovedAt && reply.likeRemovedAt >= likedAt) continue;
     const recorded = await prisma.whatsAppReply.updateMany({
       where: { id: reply.id, approvedAt: null },
       data: { approvedAt: likedAt, approvedByPhone: actor }
