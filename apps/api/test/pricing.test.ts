@@ -9,8 +9,12 @@ test("extracts the amount following supported Arabic price labels", () => {
   assert.equal(extractPriceAfterLabel("أجرة 15"), 15);
   assert.equal(extractPriceAfterLabel("اجاره: ١٠"), 10);
   assert.equal(extractPriceAfterLabel("التوصيل ٢٠"), 20);
+  assert.equal(extractPriceAfterLabel("السعر د 5"), 5);
+  assert.equal(extractPriceAfterLabel("السعر د.أ ٥"), 5);
+  assert.equal(extractPriceAfterLabel("السعر 5 د"), 5);
   assert.equal(extractPriceAfterLabel("حسابه: ٥"), 5);
   assert.equal(extractPriceAfterLabel("سعر 0"), null);
+  assert.equal(extractPriceAfterLabel("السعر د"), null);
 });
 
 test("reads a number right after راكب or اوردر as the price when no label is written", () => {
@@ -35,7 +39,9 @@ test("reads a number right after راكب or اوردر as the price when no lab
 test("reads a trailing currency amount on a route as its price", () => {
   assert.equal(extractPriceAfterLabel("بنت مع بنات من الجامعه الاردنيه للراهبات 5 ليرات"), 5);
   assert.equal(extractPriceAfterLabel("من عمان الى اربد ٧ دنانير"), 7);
+  assert.equal(extractPriceAfterLabel("من عمان للزرقاء 5 ورقات"), 5);
   assert.equal(extractPriceAfterLabel("دفعت 5 ليرات"), null);
+  assert.equal(extractPriceAfterLabel("استلمت 5 ورقات"), null);
 });
 
 test("reads توصيل exactly like سعر, with attached letters and separators", () => {

@@ -4,9 +4,9 @@ export function extractPriceAfterLabel(line: string): number | null {
   const normalized = normalizeDigits(line);
   // سعر / أجرة / توصيل are interchangeable, with a leading و/ب/ال (وتوصيل، بالسعر) or a trailing ه/ة (توصيله)
   // and "ب"/"بـ" or = before the number (توصيل بـ5، سعر=5).
-  const labeledPrice = /(?:^|[\s:：،,])(?:[وبف])?(?:ال|بال|لل)?(?:(?:سعر|توصيل|أجر|اجر|اجار)[هة]?|حسابه)\s*(?:[:：=-]\s*)?(?:بـ?\s*)?(\d+)/u.exec(normalized);
+  const labeledPrice = /(?:^|[\s:：،,])(?:[وبف])?(?:ال|بال|لل)?(?:(?:سعر|توصيل|أجر|اجر|اجار)[هة]?|حسابه)\s*(?:[:：=-]\s*)?(?:بـ?\s*)?(?:د(?:\.?\s*أ)?\s*)?(\d+)/u.exec(normalized);
   const ridePrice = /(?:^|[^\p{L}])(?:[وبف])?(?:ال)?(?:راكب(?:ين)?|ركاب|[اأإآ]وردر(?:ين|ات)?)\s*(?:[:：=-]\s*)?(?:بـ?\s*)?(\d{1,3})(?!\d)/u.exec(normalized);
-  const trailingCurrencyPrice = /(?:^|[^\d])(\d{1,3})\s*(?:ليرة|ليرات|دينار|دنانير)\s*$/u.exec(normalized);
+  const trailingCurrencyPrice = /(?:^|[^\d])(\d{1,3})\s*(?:ليرة|ليرات|دينار|دنانير|ورقة|ورقات)\s*$/u.exec(normalized);
   const hasRoute = /(?:^|\s)من\s+\S.*\s+(?:(?:لل|ل)\S+|(?:الى|إلى)\s+\S+)/u.test(normalized);
   const match = labeledPrice ?? ridePrice ?? (hasRoute ? trailingCurrencyPrice : null);
   if (!match) return null;
