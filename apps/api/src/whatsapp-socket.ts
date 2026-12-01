@@ -396,10 +396,7 @@ async function connect(lib: Baileys): Promise<void> {
     logger: quietLogger,
     printQRInTerminal: false,
     markOnlineOnConnect: false,
-    // Linked as a desktop client with full history, so a fresh link brings the group's past messages from the phone
-    // and orders, replies and likes sent while the bot was unlinked can still be recorded and charged.
-    browser: lib.Browsers.macOS("Desktop"),
-    syncFullHistory: true,
+    syncFullHistory: false,
     getMessage: async (key) => (key.id ? sentMessages.get(key.id) ?? undefined : undefined)
   });
   socket = sock;
