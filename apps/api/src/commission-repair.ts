@@ -6,6 +6,8 @@ import { backfillReplyApprovalsFromHistory } from "./whatsapp";
 
 const LIKE_BACKLOG_RUN_ID = "2026-10-25-charge-uncharged-likes";
 const ADMIN_OVERDRAFT_RUN_ID = "2026-12-01-owner-liked-negative-balance-repair-once";
+/** One audit that brings back owner likes the system dropped for a low balance, and charges them below zero. */
+const DROPPED_LIKES_RUN_ID = "2026-12-01-restore-low-balance-likes-once";
 
 export async function runCommissionAudit(db: Prisma.TransactionClient | typeof prisma) {
   const jobs = await db.whatsAppJob.findMany({
@@ -60,7 +62,14 @@ export async function repairCommissions(historyCount = 300, allowNegativeBalance
   let historyError: string | null = null;
   try {
     const backlogPending = !(await prisma.maintenanceRun.findUnique({ where: { id: LIKE_BACKLOG_RUN_ID } }));
-    history = await backfillReplyApprovalsFromHistory(backlogPending ? Math.max(historyCount, 1000) : historyCount);
+    const droppedLikesPending = !(await prisma.maintenanceRun.findUnique({ where: { id: DROPPED_LIKES_RUN_ID } }));
+    history = await backfillReplyApprovalsFromHistory(
+      backlogPending || droppedLikesPending ? Math.max(historyCount, 5000) : historyCount,
+      droppedLikesPending
+    );
+    if (droppedLikesPending) {
+      await prisma.maintenanceRun.upsert({ where: { id: DROPPED_LIKES_RUN_ID }, update: {}, create: { id: DROPPED_LIKES_RUN_ID } });
+    }
   } catch (error) {
     historyError = error instanceof Error ? error.message : String(error);
   }
