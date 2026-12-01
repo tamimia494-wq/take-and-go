@@ -37,7 +37,8 @@ export async function runCommissionAudit(db: Prisma.TransactionClient | typeof p
   const issues = auditCommissionLedger(
     jobs,
     captains,
-    entries.filter((entry) => !entry.reference?.startsWith("commission-transfer:"))
+    // Commission transfers and withdrawals carry their own references and belong to no order.
+    entries.filter((entry) => !entry.reference?.startsWith("commission-transfer:") && !entry.reference?.startsWith("withdrawal:"))
   );
   const inconsistentJobIds = new Set(issues.filter((issue) => issue.status !== "UNKNOWN").map((issue) => issue.jobId));
   return {
