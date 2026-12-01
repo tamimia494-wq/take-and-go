@@ -208,6 +208,19 @@ let retryAt: number | null = null;
 const REPLACED_WAIT_MS = 2 * 60_000;
 const SESSION_ERROR_CONFIRMATIONS = 3;
 
+const retiredSockets = new WeakSet<WASocket>();
+
+/** Closes a socket on purpose, without logging out, and makes sure its late events are ignored. */
+function retireSocket(sock: WASocket | null): void {
+  if (!sock) return;
+  retiredSockets.add(sock);
+  try {
+    sock.end(undefined);
+  } catch {
+    // Already closed.
+  }
+}
+
 function scheduleReconnect(delayMs: number): void {
   if (shuttingDown) return;
   if (reconnectTimer) clearTimeout(reconnectTimer);
@@ -256,11 +269,7 @@ export async function ensureWhatsAppSocket(): Promise<void> {
       socket = null;
       status = "not_linked";
       connectingSince = null;
-      try {
-        stuck?.end(undefined);
-      } catch {
-        // The hung socket may already be gone.
-      }
+      retireSocket(stuck);
       void startWhatsAppSocket();
     }
     return;
@@ -275,11 +284,7 @@ export function stopWhatsAppSocket(): void {
   reconnectTimer = null;
   const current = socket;
   socket = null;
-  try {
-    current?.end(undefined);
-  } catch {
-    // Already closed.
-  }
+  retireSocket(current);
 }
 
 export async function logoutWhatsAppSocket(): Promise<void> {
@@ -290,11 +295,17 @@ export async function logoutWhatsAppSocket(): Promise<void> {
   failedAttempts = 0;
   const current = socket;
   socket = null;
+  if (current) retiredSockets.add(current);
   try {
-    await current?.logout();
+    if (current && status === "connected") {
+      await Promise.race([current.logout(), new Promise((resolve) => setTimeout(resolve, 5_000))]);
+    }
   } catch (error) {
     console.warn("WhatsApp socket logout failed:", error);
   }
+  retireSocket(current);
+  status = "logged_out";
+  connectingSince = null;
   await prisma.whatsAppAuthKey.deleteMany({});
   status = "logged_out";
   lastQr = null;
@@ -336,7 +347,7 @@ async function connect(lib: Baileys): Promise<void> {
     }
     if (update.connection === "close") {
       // A socket that was already replaced or stopped must not touch the current one.
-      if (socket !== sock && socket !== null) return;
+      if (retiredSockets.has(sock) || (socket !== sock && socket !== null)) return;
       socket = null;
       connectingSince = null;
       const code = (update.lastDisconnect?.error as { output?: { statusCode?: number } } | undefined)?.output?.statusCode;
