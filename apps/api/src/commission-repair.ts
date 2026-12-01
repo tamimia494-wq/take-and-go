@@ -5,8 +5,6 @@ import { prisma } from "./db";
 import { backfillReplyApprovalsFromHistory } from "./whatsapp";
 
 const LIKE_BACKLOG_RUN_ID = "2026-10-25-charge-uncharged-likes";
-/** One-time forced run: charges every missing commission even below zero, then the normal balance rules apply again. */
-const FORCED_AUDIT_RUN_ID = "2026-12-01-force-missing-commissions-once";
 const ADMIN_OVERDRAFT_RUN_ID = "2026-12-01-owner-liked-negative-balance-repair-once";
 /**
  * One audit that brings back owner likes the system dropped for a low balance and charges every owner-liked
@@ -81,10 +79,7 @@ export async function repairCommissions(historyCount = 300, allowNegativeBalance
     const backlogDone = await tx.maintenanceRun.findUnique({ where: { id: LIKE_BACKLOG_RUN_ID } });
     const adminOverdraft = allowNegativeBalance &&
       !(await tx.maintenanceRun.findUnique({ where: { id: ADMIN_OVERDRAFT_RUN_ID } }));
-    // Claimed inside the transaction so the forced below-zero charge happens exactly once.
-    const forcedAudit = !(await tx.maintenanceRun.findUnique({ where: { id: FORCED_AUDIT_RUN_ID } }));
-    if (forcedAudit) await tx.maintenanceRun.create({ data: { id: FORCED_AUDIT_RUN_ID } });
-    const overdraftUsed = adminOverdraft || forcedAudit;
+    const overdraftUsed = adminOverdraft;
     // Claimed inside the transaction so the below-zero charge of the one-time audit happens exactly once.
     const droppedLikesAudit = droppedLikesRestored &&
       !(await tx.maintenanceRun.findUnique({ where: { id: DROPPED_LIKES_RUN_ID } }));
