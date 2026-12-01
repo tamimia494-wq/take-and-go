@@ -29,6 +29,8 @@ let lastError: string | null = null;
 let reconnectTimer: NodeJS.Timeout | null = null;
 let incomingHandler: ((webhook: IncomingWebhook) => Promise<void>) | null = null;
 let historyHandler: ((stored: number) => void) | null = null;
+/** Set while an on-demand history request waits for WhatsApp's answer. */
+let historyWaiter: ((messages: WAMessage[]) => void) | null = null;
 const participantByMessageId = new Map<string, string>();
 
 type SocketLogger = {
@@ -186,6 +188,68 @@ export async function sendPrivateViaSocket(phone: string, message: string): Prom
 export async function sendViaSocket(message: string): Promise<void> {
   const { sock, groupId } = connectedSocket();
   rememberSentMessage(await sock.sendMessage(groupId, { text: message }));
+}
+
+/**
+ * Asks WhatsApp for the group's messages of the last `hours`, 50 at a time going back from the newest stored one,
+ * and stores them with their reactions. Returns how far back it got. The caller runs commission recovery after.
+ */
+export async function requestRecentGroupHistory(hours: number): Promise<{ batches: number; messages: number; reachedBack: string | null; complete: boolean }> {
+  const { sock, groupId } = connectedSocket();
+  const cutoffSeconds = Math.floor(Date.now() / 1000) - hours * 60 * 60;
+  // The starting point must be a real group message, not a reaction or a reaction saved from history.
+  const recent = await prisma.whatsAppMessage.findMany({
+    orderBy: { timestamp: "desc" },
+    take: 50,
+    select: { id: true, participant: true, timestamp: true, record: true }
+  });
+  const newest = recent.find((row) => !row.id.includes(":reaction:") &&
+    (row.record as { typeMessage?: string } | null)?.typeMessage !== "reactionMessage");
+  if (!newest) throw new Error("ما في ولا رسالة محفوظة من الجروب لسا؛ استنى توصل رسالة جديدة بعد الربط وجرّب مرة ثانية.");
+  let anchor: { key: { remoteJid: string; id: string; fromMe: boolean; participant?: string }; timestampMs: number } = {
+    key: { remoteJid: groupId, id: newest.id, fromMe: false, participant: newest.participant || undefined },
+    timestampMs: Number(newest.timestamp) * 1000
+  };
+  let batches = 0;
+  let messages = 0;
+  let oldestSeconds = Number(newest.timestamp);
+  while (oldestSeconds > cutoffSeconds && batches < 40) {
+    const answer = new Promise<WAMessage[]>((resolve) => {
+      const timer = setTimeout(() => {
+        historyWaiter = null;
+        resolve([]);
+      }, 30_000);
+      historyWaiter = (received) => {
+        clearTimeout(timer);
+        historyWaiter = null;
+        resolve(received);
+      };
+    });
+    await sock.fetchMessageHistory(50, anchor.key, anchor.timestampMs);
+    const received = await answer;
+    batches += 1;
+    const older = received
+      .filter((message) => message.key.id && Number(message.messageTimestamp ?? 0) > 0)
+      .sort((left, right) => Number(left.messageTimestamp) - Number(right.messageTimestamp));
+    if (!older.length) break;
+    messages += older.length;
+    const oldest = older[0]!;
+    const oldestTimestamp = Number(oldest.messageTimestamp);
+    if (oldestTimestamp >= oldestSeconds && oldest.key.id === anchor.key.id) break;
+    oldestSeconds = oldestTimestamp;
+    anchor = {
+      key: { remoteJid: groupId, id: oldest.key.id!, fromMe: Boolean(oldest.key.fromMe), participant: oldest.key.participant ?? undefined },
+      timestampMs: oldestTimestamp * 1000
+    };
+    // Let the batch reach the store before the next request.
+    await new Promise((resolve) => setTimeout(resolve, 1_500));
+  }
+  return {
+    batches,
+    messages,
+    reachedBack: messages ? new Date(oldestSeconds * 1000).toISOString() : null,
+    complete: oldestSeconds <= cutoffSeconds
+  };
 }
 
 export async function hasStoredSession(): Promise<boolean> {
@@ -396,6 +460,8 @@ async function connect(lib: Baileys): Promise<void> {
   });
 
   sock.ev.on("messaging-history.set", ({ messages }) => {
+    const groupMessages = messages.filter((message) => message.key.remoteJid === config.whatsappGroupId);
+    if (historyWaiter && groupMessages.length) historyWaiter(groupMessages);
     void storeHistory(lib, messages)
       .then((stored) => {
         if (!stored) return;

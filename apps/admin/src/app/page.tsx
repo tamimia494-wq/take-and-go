@@ -247,6 +247,33 @@ export default function AdminHome() {
     }
   }
 
+  async function recoverLast24Hours() {
+    setBusy(true);
+    setError("");
+    setNotice("جارٍ سحب رسائل آخر 24 ساعة من واتساب وتسجيل عمولاتها... ممكن تاخذ دقيقتين، لا تسكّر الصفحة.");
+    try {
+      const result = await api<{
+        history: { batches: number; messages: number; reachedBack: string | null; complete: boolean };
+        repair: { likedCharged: unknown[]; history: { jobsRecorded: number; repliesRecorded: number; approvalsRecorded: number } | null; entriesCreated: number; insufficientJobs: string[] };
+      }>("/admin/whatsapp/recover-24h", token, { method: "POST", signal: AbortSignal.timeout(240_000) });
+      const reached = result.history.reachedBack
+        ? new Date(result.history.reachedBack).toLocaleString("ar-JO", { timeZone: "Asia/Amman" })
+        : "—";
+      setNotice(
+        `✅ وصلت ${result.history.messages} رسالة من واتساب (لحد ${reached})${result.history.complete ? "" : "، وما وصلت لآخر 24 ساعة كاملة"}. ` +
+        `انسجل ${result.repair.history?.jobsRecorded ?? 0} طلب و${result.repair.history?.repliesRecorded ?? 0} رد و${result.repair.history?.approvalsRecorded ?? 0} لايك، ` +
+        `وانخصمت ${result.repair.likedCharged.length} عمولة` +
+        (result.repair.insufficientJobs.length ? `، و${result.repair.insufficientJobs.length} طلب ما انخصم لأن الرصيد ما بكفي.` : ".")
+      );
+      await runCommissionAudit();
+    } catch (reason) {
+      setNotice("");
+      setError(reason instanceof Error ? reason.message : "تعذر استرجاع الرسائل.");
+    } finally {
+      setBusy(false);
+    }
+  }
+
   async function relinkWhatsApp() {
     setBusy(true);
     setError("");
@@ -960,6 +987,9 @@ export default function AdminHome() {
           <DisputesPanel token={token} />
           <article className="panel commission-audit-panel">
             <div className="panel-heading"><span className="panel-icon"><BadgeCheck size={19} /></span><div><h2>تدقيق دفتر العمولات</h2><p>مطابقة خصم الكابتن وإضافة صاحب الطلب وعكس الإلغاء. يُخصم تلقائياً كل 5 دقائق أي رد عليه لايك ولم تُخصم عمولته.</p></div></div>
+            <button className="button primary full" disabled={busy} onClick={() => void recoverLast24Hours()}>
+              <RefreshCw size={16} /> {busy ? "جارٍ الاسترجاع..." : "استرجاع رسائل آخر 24 ساعة وتسجيل عمولاتها"}
+            </button>
             <button className="button ghost full" disabled={busy} onClick={() => void runCommissionAudit()}>
               <RefreshCw size={16} /> {busy ? "جارٍ الفحص..." : "فحص جميع العمولات"}
             </button>

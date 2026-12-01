@@ -11,7 +11,7 @@ import { loadStatementJobs } from "./statement-jobs";
 import { CAPTAIN_RESERVED_BALANCE_FILS, fromFils, hasSufficientCaptainReplyBalance, normalizePhone, phoneFromChatId, toFils } from "./money";
 import { getDeletionStatus, importGroupCaptains, isExcludedPhone } from "./whatsapp";
 import { addCaptainToGroup, addToppedUpCaptains, getLastGroupRemovalRun, previewGroupRemovals, setGroupRemovalExempt, startGroupSync, syncGroupMembership } from "./group-removal";
-import { getSocketState, logoutWhatsAppSocket, startWhatsAppSocket } from "./whatsapp-socket";
+import { getSocketState, logoutWhatsAppSocket, requestRecentGroupHistory, startWhatsAppSocket } from "./whatsapp-socket";
 import QRCode from "qrcode";
 import { getBotPhone, getGroupMembers, getLastDeletionStatus } from "./whatsapp-client";
 import { config } from "./config";
@@ -351,6 +351,20 @@ router.get("/admin/whatsapp-jobs-search", requireAuth("admin"), async (req, res)
 
 router.get("/admin/commission-audit", requireAuth("admin"), async (_req, res) => {
   res.json(await runCommissionAudit(prisma));
+});
+
+/** Pulls the group's messages of the last 24 hours from WhatsApp, then records and charges their commissions. */
+router.post("/admin/whatsapp/recover-24h", requireAuth("admin"), async (_req, res) => {
+  try {
+    const history = await requestRecentGroupHistory(24);
+    // Give the last batch a moment to be stored before recovery reads the store.
+    await new Promise((resolve) => setTimeout(resolve, 3_000));
+    const repair = await repairCommissions(5000);
+    res.json({ history, repair });
+  } catch (error) {
+    console.error("24-hour WhatsApp recovery failed:", error);
+    res.status(502).json({ error: error instanceof Error ? error.message : "تعذر استرجاع الرسائل من واتساب." });
+  }
 });
 
 router.post("/admin/commission-audit/repair", requireAuth("admin"), async (_req, res) => {
