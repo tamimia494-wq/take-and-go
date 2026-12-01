@@ -391,8 +391,8 @@ async function recoverJobsAndRepliesFromHistory(
     if (job) {
       if (entry.hasMention === true) continue;
       // Replies from accounts that are not active are deleted live, and admins do not take orders.
+      // A low balance does not stop recording: an owner's 👍 on the reply still charges it, even below zero.
       if (!captain || captain.status !== "ACTIVE" || isExcludedAdminPhone(senderPhone)) continue;
-      if (await wasBelowMinimumBalance(captain, createdAt)) continue;
       const existing = await prisma.whatsAppReply.findUnique({ where: { messageId }, select: { id: true } });
       if (existing) continue;
       await prisma.whatsAppReply.create({
@@ -494,7 +494,8 @@ export async function backfillReplyApprovalsFromHistory(count = 300): Promise<{
     });
     if (!reply?.job.sourceSenderPhone || !samePhone(reply.job.sourceSenderPhone, actor)) continue;
     const likedAt = timestamp ? new Date(timestamp * 1000) : new Date();
-    if (reply.likeRemovedAt && reply.likeRemovedAt >= likedAt) continue;
+    // The owner's latest reaction is still 👍, so a like the system once dropped for a low balance is restored and
+    // charged; a like the owner removed or a ❌ is already ruled out above.
     const recorded = await prisma.whatsAppReply.updateMany({
       where: { id: reply.id, approvedAt: null },
       data: { approvedAt: likedAt, approvedByPhone: actor }

@@ -52,8 +52,8 @@ export async function runCommissionAudit(db: Prisma.TransactionClient | typeof p
 }
 
 /**
- * Takes every owner-liked commission that was never charged and completes any missing debit or credit of a charged
- * job. Scheduled runs preserve balance limits; an explicit admin repair may allow a negative balance.
+ * Takes every owner-liked commission that was never charged, even below a zero balance, and completes any missing
+ * debit or credit of a charged job. Those completions preserve balance limits, except once in an explicit admin repair.
  */
 export async function repairCommissions(historyCount = 300, allowNegativeBalance = false) {
   let history: Awaited<ReturnType<typeof backfillReplyApprovalsFromHistory>> | null = null;
@@ -68,7 +68,7 @@ export async function repairCommissions(historyCount = 300, allowNegativeBalance
     const backlogDone = await tx.maintenanceRun.findUnique({ where: { id: LIKE_BACKLOG_RUN_ID } });
     const overdraftUsed = allowNegativeBalance &&
       !(await tx.maintenanceRun.findUnique({ where: { id: ADMIN_OVERDRAFT_RUN_ID } }));
-    const likes = await chargeApprovedUnchargedReplies(tx, overdraftUsed);
+    const likes = await chargeApprovedUnchargedReplies(tx, true);
     if (!backlogDone) await tx.maintenanceRun.create({ data: { id: LIKE_BACKLOG_RUN_ID } });
     const audit = await runCommissionAudit(tx);
     const runAt = Date.now();
