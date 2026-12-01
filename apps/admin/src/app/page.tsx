@@ -109,8 +109,10 @@ type CommissionRepair = {
   likedSkipped: Array<{ jobId: string; reason: string }>;
   repairedJobs: number;
   entriesCreated: number;
+  insufficientJobs: string[];
   history: { reactionsFound: number; approvalsRecorded: number } | null;
   historyError: string | null;
+  whatsappHistory: { messages: number; reachedBack: string | null; complete: boolean };
   audit: CommissionAudit;
 };
 
@@ -558,19 +560,23 @@ export default function AdminHome() {
   }
 
   async function repairCommissionAudit() {
-    if (!window.confirm("سيتم خصم العمولة من كل كابتن أخذ لايك من صاحب الطلب ولم تُخصم منه، وإضافتها لصاحب الطلب، وإكمال أي حركة خصم أو إضافة ناقصة. متابعة؟")) return;
+    if (!window.confirm("سيتم سحب رسائل آخر 24 ساعة من واتساب، ثم تحديد العمولات التي لم تُخصم بناءً على آخر لايكات صاحب الطلب، وإكمال الحركات الناقصة. متابعة؟")) return;
     setBusy(true);
     setError("");
-    setNotice("");
+    setNotice("جارٍ سحب رسائل آخر 24 ساعة من واتساب وفحص الخصومات... ممكن تاخذ دقيقتين، لا تسكّر الصفحة.");
     try {
       const result = await api<CommissionRepair>("/admin/commission-audit/repair", token, {
         method: "POST",
-        signal: AbortSignal.timeout(60000)
+        signal: AbortSignal.timeout(240_000)
       });
       setCommissionAudit(result.audit);
       setNotice([
+        `تم فحص ${result.whatsappHistory.messages} رسالة من واتساب${result.whatsappHistory.reachedBack
+          ? ` (منذ ${new Date(result.whatsappHistory.reachedBack).toLocaleString("ar-JO", { timeZone: "Asia/Amman" })})`
+          : ""}${result.whatsappHistory.complete ? "" : "؛ لم يصل السجل إلى 24 ساعة كاملة"}.`,
         `تم خصم ${result.likedCharged.length} طلباً أخذ لايك ولم يُخصم.`,
         `تم تصحيح ${result.repairedJobs} طلباً بإضافة ${result.entriesCreated} حركة خصم وإضافة.`,
+        result.insufficientJobs.length ? `لم يُخصم ${result.insufficientJobs.length} طلب لأن الرصيد لا يكفي.` : "",
         result.likedSkipped.length ? `لم يُخصم ${result.likedSkipped.length} لايك: ${[...new Set(result.likedSkipped.map((item) => item.reason))].join(" ")}` : "",
         result.historyError ? `تعذر قراءة سجل الجروب: ${result.historyError}` : "",
         `المتبقي للمراجعة اليدوية: ${result.audit.issueCount}.`

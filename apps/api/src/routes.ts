@@ -410,7 +410,15 @@ router.post("/admin/whatsapp/recover-24h", requireAuth("admin"), async (_req, re
 });
 
 router.post("/admin/commission-audit/repair", requireAuth("admin"), async (_req, res) => {
-  res.json(await repairCommissions(1000));
+  try {
+    const whatsappHistory = await requestRecentGroupHistory(24);
+    await new Promise((resolve) => setTimeout(resolve, 3_000));
+    const repair = await repairCommissions(5000);
+    res.json({ ...repair, whatsappHistory });
+  } catch (error) {
+    console.error("Commission audit repair failed:", error);
+    res.status(502).json({ error: error instanceof Error ? error.message : "تعذر استرجاع رسائل واتساب لإصلاح العمولات." });
+  }
 });
 
 /** Everything known about a phone number: its account, the account change log, requests and ledger activity. */
