@@ -32,6 +32,12 @@ test("reads a number right after راكب or اوردر as the price when no lab
   assert.equal(extractPriceAfterLabel("اوردر 0"), null);
 });
 
+test("reads a trailing currency amount on a route as its price", () => {
+  assert.equal(extractPriceAfterLabel("بنت مع بنات من الجامعه الاردنيه للراهبات 5 ليرات"), 5);
+  assert.equal(extractPriceAfterLabel("من عمان الى اربد ٧ دنانير"), 7);
+  assert.equal(extractPriceAfterLabel("دفعت 5 ليرات"), null);
+});
+
 test("reads توصيل exactly like سعر, with attached letters and separators", () => {
   for (const label of ["سعر", "توصيل", "أجرة"]) {
     assert.equal(extractPriceAfterLabel(`${label} 5`), 5, label);
