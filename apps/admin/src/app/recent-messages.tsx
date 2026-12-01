@@ -14,6 +14,7 @@ type RecentMessage = {
   text: string | null;
   reaction: string | null;
   quotedId: string | null;
+  fromMe: boolean;
   hasMention: boolean;
   deleted: boolean;
   job: { priceDinars: number; status: string; sourceSenderPhone: string | null } | null;
@@ -54,11 +55,13 @@ export function RecentMessagesPanel({ token }: { token: string }) {
     }
   }
 
+  const messagesById = new Map(data?.messages.map((message) => [message.id, message] as const) ?? []);
+
   return (
     <article className="panel" style={{ gridColumn: "1 / -1" }}>
       <div className="panel-heading">
         <span className="panel-icon"><MessagesSquare size={19} /></span>
-        <div><h2>آخر رسائل الجروب عند البوت</h2><p>آخر 60 رسالة وصلت للبوت، وشو عمل النظام بكل وحدة. إذا رسالة مش موجودة هون، البوت ما استلمها.</p></div>
+        <div><h2>آخر رسائل الجروب عند البوت</h2><p>آخر 60 رسالة وتفاعل محفوظ، بما فيها علامات 👍/❤️ التي يرسلها رقم البوت، مع الرسالة المستهدفة.</p></div>
       </div>
       <button type="button" className="button primary full" disabled={loading} onClick={() => void load()}>{loading ? "جارٍ التحميل..." : "عرض آخر الرسائل"}</button>
       {error && <p className="error-message" role="alert">{error}</p>}
@@ -67,13 +70,19 @@ export function RecentMessagesPanel({ token }: { token: string }) {
           <div className="hint">حالة الربط: {data.link.status}{data.link.code ? ` · رمز ${data.link.code}` : ""}{data.link.error ? ` · ${data.link.error}` : ""}</div>
           {data.messages.map((message) => {
             const result = verdict(message);
+            const target = message.quotedId ? messagesById.get(message.quotedId) : undefined;
             return (
               <div key={message.id} style={{ border: "1px solid #e1e6ef", borderRadius: 12, padding: "8px 10px", display: "grid", gap: 3, opacity: message.deleted ? 0.55 : 1 }}>
                 <div style={{ display: "flex", justifyContent: "space-between", gap: 8, flexWrap: "wrap", fontSize: 12, color: "#65738a" }}>
-                  <bdi dir="ltr">{message.sender.split("@")[0]}</bdi>
+                  <bdi dir="ltr">{message.sender.split("@")[0]}{message.fromMe ? " · البوت" : ""}</bdi>
                   <span>{new Date(message.at).toLocaleString("ar-JO", { timeZone: "Asia/Amman" })}{message.deleted ? " · محذوفة" : ""}</span>
                 </div>
                 {message.text && <div style={{ whiteSpace: "pre-wrap", fontSize: 14 }}>{message.text}</div>}
+                {message.type === "reactionMessage" && message.quotedId && (
+                  <div style={{ fontSize: 12, color: "#65738a" }}>
+                    الهدف: {target?.text ?? (target ? "رسالة غير نصية" : message.quotedId)}
+                  </div>
+                )}
                 <div style={{ fontWeight: 700, fontSize: 13, color: TONES[result.tone] }}>{result.label}</div>
               </div>
             );

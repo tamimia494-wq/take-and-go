@@ -13,7 +13,7 @@ import {
 import { isSocketConnected, rememberMessageParticipant, WhatsAppNotConnectedError } from "./whatsapp-socket";
 import { cancelChargedJob, processJobReaction, removeJobLike } from "./accounting";
 import { calculateCommissionFils, extractPriceAfterLabel } from "./pricing";
-import { isCancellationReaction, isLikeReaction } from "./reactions";
+import { isCancellationReaction, isLikeReaction, matchCommissionReviewMarkers } from "./reactions";
 
 type Webhook = {
   typeWebhook?: string;
@@ -415,8 +415,8 @@ async function recoverJobsAndRepliesFromHistory(
 }
 
 /**
- * Recovers owner 👍 approvals from the group history, for likes that arrived before approvals were stored.
- * Only the latest reaction of each person on a reply counts, so a removed like or a later ❌ is not an approval.
+ * Recovers owner 👍 approvals and paired bot ❤️/👍 review markers from the group history.
+ * Only the latest owner reaction on a reply counts, so a removed like or a later ❌ is not an approval.
  */
 export async function backfillReplyApprovalsFromHistory(count = 300): Promise<{
   jobsRecorded: number;
@@ -428,6 +428,8 @@ export async function backfillReplyApprovalsFromHistory(count = 300): Promise<{
   const { jobsRecorded, repliesRecorded } = await recoverJobsAndRepliesFromHistory(history);
   const latestReaction = new Map<string, { actor: string; targetMessageId: string; reaction: string; timestamp: number }>();
   const latestCancellation = new Map<string, { actor: string; timestamp: number }>();
+  const botMarkers: Array<{ reaction: string; targetMessageId: string; timestamp: number }> = [];
+  const botPhone = getBotPhone();
   const reactions = history
     .filter((entry) => (stringValue(entry.typeMessage) ?? stringValue(entry.type)) === "reactionMessage")
     .sort((left, right) => Number(left.timestamp ?? 0) - Number(right.timestamp ?? 0));
@@ -442,6 +444,10 @@ export async function backfillReplyApprovalsFromHistory(count = 300): Promise<{
     const senderId = stringValue(entry.senderId) ?? "";
     const actor = phoneFromChatId(senderId) ?? (senderId ? await resolveGroupSenderPhone(senderId) : null);
     if (!targetMessageId || !actor) continue;
+    const timestamp = Number(entry.timestamp ?? 0);
+    if (botPhone && timestamp > 0 && samePhone(actor, botPhone) && (reaction === "❤" || isLikeReaction(reaction))) {
+      botMarkers.push({ reaction, targetMessageId, timestamp });
+    }
     if (isCancellationReaction(reaction)) {
       latestCancellation.set(targetMessageId, { actor, timestamp: Number(entry.timestamp ?? 0) });
     }
@@ -494,6 +500,30 @@ export async function backfillReplyApprovalsFromHistory(count = 300): Promise<{
       data: { approvedAt: likedAt, approvedByPhone: actor }
     });
     approvalsRecorded += recorded.count;
+  }
+  if (botPhone && botMarkers.length) {
+    const replyIds = [...new Set(botMarkers.filter((marker) => isLikeReaction(marker.reaction)).map((marker) => marker.targetMessageId))];
+    const replies = replyIds.length
+      ? await prisma.whatsAppReply.findMany({
+        where: {
+          messageId: { in: replyIds },
+          status: { in: ["PENDING", "REJECTED"] },
+          job: { status: "PENDING" }
+        },
+        include: { job: { select: { sourceMessageId: true } } }
+      })
+      : [];
+    const sourceOrderByReplyId = new Map(replies.map((reply) => [reply.messageId, reply.job.sourceMessageId]));
+    const matches = matchCommissionReviewMarkers(botMarkers, sourceOrderByReplyId);
+    for (const match of matches) {
+      const cancellation = latestCancellation.get(match.replyMessageId);
+      if (cancellation && cancellation.timestamp >= match.timestamp) continue;
+      const recorded = await prisma.whatsAppReply.updateMany({
+        where: { messageId: match.replyMessageId, approvedAt: null },
+        data: { approvedAt: new Date(match.timestamp * 1000), approvedByPhone: botPhone }
+      });
+      approvalsRecorded += recorded.count;
+    }
   }
   return { jobsRecorded, repliesRecorded, reactionsFound: reactions.length, approvalsRecorded };
 }
