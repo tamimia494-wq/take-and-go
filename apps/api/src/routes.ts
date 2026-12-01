@@ -650,6 +650,8 @@ router.get("/admin/whatsapp-link", requireAuth("admin"), async (_req, res) => {
     status: state.status,
     phone: state.phone,
     error: state.error,
+    code: state.code,
+    retryAt: state.retryAt,
     qrDataUrl: state.qr ? await QRCode.toDataURL(state.qr, { margin: 1, width: 280 }) : null
   });
 });

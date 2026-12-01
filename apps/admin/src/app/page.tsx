@@ -82,9 +82,26 @@ type CommissionAudit = {
 type WhatsAppLink = {
   status: "not_linked" | "connecting" | "waiting_for_qr" | "connected" | "logged_out";
   phone: string | null;
+  code?: number | null;
+  retryAt?: string | null;
   error: string | null;
   qrDataUrl: string | null;
 };
+
+/** Why the bot dropped, in words the admin can act on. */
+function whatsAppDropReason(link: WhatsAppLink): string {
+  switch (link.code) {
+    case 440: return "سيرفر ثاني استلم الربط (بيصير وقت نزول تحديث)، والنظام بيستنى دقيقتين وبرجع يتصل.";
+    case 401: return "واتساب رفض الجلسة (ممكن الجهاز انشال من الجوال). إذا تكرر، بيطلع رمز QR جديد لحاله.";
+    case 403:
+    case 411:
+    case 500: return "جلسة الربط خربانة. إذا تكررت، بيطلع رمز QR جديد لحاله.";
+    case 408:
+    case 428: return "انقطع الاتصال بالإنترنت أو بواتساب، والنظام بيعيد المحاولة.";
+    case 503: return "خدمة واتساب مش متاحة هلأ، والنظام بيعيد المحاولة.";
+    default: return link.error ? `آخر خطأ: ${link.error}` : "";
+  }
+}
 type CommissionRepair = {
   likedCharged: Array<{ jobId: string }>;
   likedSkipped: Array<{ jobId: string; reason: string }>;
@@ -226,6 +243,20 @@ export default function AdminHome() {
       setWhatsAppLink(await api<WhatsAppLink>("/admin/whatsapp-link", token));
     } catch (reason) {
       setError(reason instanceof Error ? reason.message : "تعذر بدء ربط الواتساب.");
+    }
+  }
+
+  async function relinkWhatsApp() {
+    setBusy(true);
+    setError("");
+    try {
+      await api("/admin/whatsapp-link/logout", token, { method: "POST" });
+      await api("/admin/whatsapp-link/start", token, { method: "POST" });
+      setWhatsAppLink(await api<WhatsAppLink>("/admin/whatsapp-link", token));
+    } catch (reason) {
+      setError(reason instanceof Error ? reason.message : "تعذر إعادة الربط.");
+    } finally {
+      setBusy(false);
     }
   }
 
@@ -757,7 +788,22 @@ export default function AdminHome() {
                 <p className="hint">من جوال رقم البوت (الأدمن في الجروب): واتساب ← الأجهزة المرتبطة ← ربط جهاز، وامسح الرمز. الرمز يتجدد تلقائياً.</p>
               </>
             ) : whatsAppLink?.status === "connecting" ? (
-              <p className="hint">⏳ جارٍ الاتصال...</p>
+              <>
+                <p className="hint">
+                  ⏳ جارٍ الاتصال...
+                  {whatsAppLink.retryAt && ` المحاولة الجاية الساعة ${new Date(whatsAppLink.retryAt).toLocaleTimeString("ar-JO", { timeZone: "Asia/Amman" })}.`}
+                  {whatsAppDropReason(whatsAppLink) && <><br />{whatsAppDropReason(whatsAppLink)}</>}
+                </p>
+                <button
+                  className="button ghost full"
+                  disabled={busy}
+                  onClick={() => {
+                    if (window.confirm("هيك بنمسح الربط الحالي وبطلع رمز QR جديد لازم تمسحه من جوال البوت. متأكد؟")) void relinkWhatsApp();
+                  }}
+                >
+                  ربط من جديد بـ QR جديد
+                </button>
+              </>
             ) : (
               <>
                 <p className="hint">⚠️ غير مربوط حالياً، فالنظام ما بيقرأ الجروب ولا بيحذف رسائل.{whatsAppLink?.error ? ` آخر خطأ: ${whatsAppLink.error}` : ""}</p>

@@ -68,9 +68,25 @@ export function isSocketConnected(): boolean {
   return status === "connected" && socket !== null;
 }
 
-export function getSocketState(): { status: SocketStatus; qr: string | null; phone: string | null; error: string | null } {
+export function getSocketState(): {
+  status: SocketStatus;
+  qr: string | null;
+  phone: string | null;
+  error: string | null;
+  /** WhatsApp's code for the last drop, e.g. 440 replaced by another server, 401 logged out. */
+  code: number | null;
+  /** When the next reconnect attempt runs, if one is scheduled. */
+  retryAt: string | null;
+} {
   const userId = socket?.user?.id ?? null;
-  return { status, qr: lastQr, phone: userId ? userId.split(":")[0]!.split("@")[0]! : null, error: lastError };
+  return {
+    status,
+    qr: lastQr,
+    phone: userId ? userId.split(":")[0]!.split("@")[0]! : null,
+    error: lastError,
+    code: lastCode,
+    retryAt: retryAt ? new Date(retryAt).toISOString() : null
+  };
 }
 
 export class WhatsAppNotConnectedError extends Error {
@@ -185,16 +201,20 @@ export async function hasStoredSession(): Promise<boolean> {
 // - "Logged out" (401) can come once from that kind of clash. The session is only wiped after several in a row.
 let shuttingDown = false;
 let failedAttempts = 0;
-let consecutiveLoggedOut = 0;
+let consecutiveSessionErrors = 0;
 let connectingSince: number | null = null;
+let lastCode: number | null = null;
+let retryAt: number | null = null;
 const REPLACED_WAIT_MS = 2 * 60_000;
-const LOGGED_OUT_CONFIRMATIONS = 3;
+const SESSION_ERROR_CONFIRMATIONS = 3;
 
 function scheduleReconnect(delayMs: number): void {
   if (shuttingDown) return;
   if (reconnectTimer) clearTimeout(reconnectTimer);
+  retryAt = Date.now() + delayMs;
   reconnectTimer = setTimeout(() => {
     reconnectTimer = null;
+    retryAt = null;
     status = "not_linked";
     void startWhatsAppSocket();
   }, delayMs);
@@ -265,6 +285,9 @@ export function stopWhatsAppSocket(): void {
 export async function logoutWhatsAppSocket(): Promise<void> {
   if (reconnectTimer) clearTimeout(reconnectTimer);
   reconnectTimer = null;
+  retryAt = null;
+  consecutiveSessionErrors = 0;
+  failedAttempts = 0;
   const current = socket;
   socket = null;
   try {
@@ -304,7 +327,9 @@ async function connect(lib: Baileys): Promise<void> {
       status = "connected";
       connectingSince = null;
       failedAttempts = 0;
-      consecutiveLoggedOut = 0;
+      consecutiveSessionErrors = 0;
+      lastCode = null;
+      retryAt = null;
       lastQr = null;
       lastError = null;
       console.info(`WhatsApp socket connected as ${getSocketState().phone ?? "unknown"}.`);
@@ -316,17 +341,22 @@ async function connect(lib: Baileys): Promise<void> {
       connectingSince = null;
       const code = (update.lastDisconnect?.error as { output?: { statusCode?: number } } | undefined)?.output?.statusCode;
       lastError = update.lastDisconnect?.error?.message ?? null;
+      lastCode = code ?? null;
       if (shuttingDown) return;
-      if (code === lib.DisconnectReason.loggedOut) {
-        consecutiveLoggedOut += 1;
-        if (consecutiveLoggedOut >= LOGGED_OUT_CONFIRMATIONS) {
+      // Logged out, forbidden, device mismatch or a bad session: the saved session cannot be used. After a few in a
+      // row it is wiped, so the dashboard shows a fresh QR instead of trying forever.
+      const sessionUnusable = code === lib.DisconnectReason.loggedOut || code === lib.DisconnectReason.forbidden ||
+        code === lib.DisconnectReason.multideviceMismatch || code === lib.DisconnectReason.badSession;
+      if (sessionUnusable) {
+        consecutiveSessionErrors += 1;
+        if (consecutiveSessionErrors >= SESSION_ERROR_CONFIRMATIONS) {
           status = "logged_out";
           lastQr = null;
           void prisma.whatsAppAuthKey.deleteMany({}).catch(() => undefined);
-          console.warn("WhatsApp confirmed the bot was logged out from the phone; link it again from the dashboard.");
+          console.warn(`WhatsApp session is no longer valid (code ${code}); link it again from the dashboard.`);
           return;
         }
-        console.warn(`WhatsApp answered "logged out" (${consecutiveLoggedOut}/${LOGGED_OUT_CONFIRMATIONS}); trying again before unlinking.`);
+        console.warn(`WhatsApp rejected the session (code ${code}, ${consecutiveSessionErrors}/${SESSION_ERROR_CONFIRMATIONS}); trying again before unlinking.`);
         status = "connecting";
         scheduleReconnect(15_000);
         return;
