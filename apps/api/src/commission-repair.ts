@@ -5,6 +5,7 @@ import { prisma } from "./db";
 import { backfillReplyApprovalsFromHistory } from "./whatsapp";
 
 const LIKE_BACKLOG_RUN_ID = "2026-10-25-charge-uncharged-likes";
+const ADMIN_OVERDRAFT_RUN_ID = "2026-12-01-owner-liked-negative-balance-repair-once";
 
 export async function runCommissionAudit(db: Prisma.TransactionClient | typeof prisma) {
   const jobs = await db.whatsAppJob.findMany({
@@ -65,7 +66,9 @@ export async function repairCommissions(historyCount = 300, allowNegativeBalance
   }
   const repaired = await prisma.$transaction(async (tx) => {
     const backlogDone = await tx.maintenanceRun.findUnique({ where: { id: LIKE_BACKLOG_RUN_ID } });
-    const likes = await chargeApprovedUnchargedReplies(tx, allowNegativeBalance);
+    const overdraftUsed = allowNegativeBalance &&
+      !(await tx.maintenanceRun.findUnique({ where: { id: ADMIN_OVERDRAFT_RUN_ID } }));
+    const likes = await chargeApprovedUnchargedReplies(tx, overdraftUsed);
     if (!backlogDone) await tx.maintenanceRun.create({ data: { id: LIKE_BACKLOG_RUN_ID } });
     const audit = await runCommissionAudit(tx);
     const runAt = Date.now();
@@ -83,7 +86,7 @@ export async function repairCommissions(historyCount = 300, allowNegativeBalance
         where: { id: { in: [...netByCaptain.keys()] } },
         select: { id: true, balanceFils: true }
       });
-      if (!allowNegativeBalance && balances.some((captain) => captain.balanceFils + (netByCaptain.get(captain.id) ?? 0) < 0)) {
+      if (!overdraftUsed && balances.some((captain) => captain.balanceFils + (netByCaptain.get(captain.id) ?? 0) < 0)) {
         insufficientJobs.push(issue.jobId);
         continue;
       }
@@ -107,7 +110,8 @@ export async function repairCommissions(historyCount = 300, allowNegativeBalance
         entriesCreated += 1;
       }
     }
-    return { likedCharged: likes.charged, likedSkipped: likes.skipped, repairedJobs, entriesCreated, insufficientJobs };
+    if (overdraftUsed) await tx.maintenanceRun.create({ data: { id: ADMIN_OVERDRAFT_RUN_ID } });
+    return { likedCharged: likes.charged, likedSkipped: likes.skipped, repairedJobs, entriesCreated, insufficientJobs, overdraftUsed };
   }, { isolationLevel: Prisma.TransactionIsolationLevel.Serializable, timeout: 60_000, maxWait: 10_000 });
   return { ...repaired, history, historyError, audit: await runCommissionAudit(prisma) };
 }

@@ -110,6 +110,7 @@ type CommissionRepair = {
   repairedJobs: number;
   entriesCreated: number;
   insufficientJobs: string[];
+  overdraftUsed: boolean;
   history: { reactionsFound: number; approvalsRecorded: number } | null;
   historyError: string | null;
   whatsappHistory: { messages: number; reachedBack: string | null; complete: boolean };
@@ -257,7 +258,17 @@ export default function AdminHome() {
     try {
       const result = await api<{
         history: { batches: number; messages: number; reachedBack: string | null; complete: boolean };
-        repair: { likedCharged: unknown[]; history: { jobsRecorded: number; repliesRecorded: number; approvalsRecorded: number } | null; entriesCreated: number; insufficientJobs: string[] };
+        repair: {
+          likedCharged: unknown[];
+          history: { jobsRecorded: number; repliesRecorded: number; approvalsRecorded: number } | null;
+          repairedJobs: number;
+          entriesCreated: number;
+          insufficientJobs: string[];
+          likedSkipped: Array<{ reason: string }>;
+          overdraftUsed: boolean;
+          historyError: string | null;
+          audit: CommissionAudit;
+        };
       }>("/admin/whatsapp/recover-24h", token, { method: "POST", signal: AbortSignal.timeout(240_000) });
       const reached = result.history.reachedBack
         ? new Date(result.history.reachedBack).toLocaleString("ar-JO", { timeZone: "Asia/Amman" })
@@ -265,10 +276,14 @@ export default function AdminHome() {
       setNotice(
         `✅ وصلت ${result.history.messages} رسالة من واتساب (لحد ${reached})${result.history.complete ? "" : "، وما وصلت لآخر 24 ساعة كاملة"}. ` +
         `انسجل ${result.repair.history?.jobsRecorded ?? 0} طلب و${result.repair.history?.repliesRecorded ?? 0} رد و${result.repair.history?.approvalsRecorded ?? 0} لايك، ` +
-        `وانخصمت ${result.repair.likedCharged.length} عمولة` +
-        (result.repair.insufficientJobs.length ? `، و${result.repair.insufficientJobs.length} طلب ما انخصم لأن الرصيد ما بكفي.` : ".")
+        `وانخصمت ${result.repair.likedCharged.length} عمولة، وتم تصحيح ${result.repair.repairedJobs} طلب.` +
+        (result.repair.entriesCreated ? ` أُضيفت ${result.repair.entriesCreated} حركة.` : "") +
+        (result.repair.insufficientJobs.length ? ` ما انخصم ${result.repair.insufficientJobs.length} طلب لأن الرصيد ما بكفي.` : "") +
+        (result.repair.likedSkipped.length ? ` تعذّر خصم ${result.repair.likedSkipped.length} لايك: ${[...new Set(result.repair.likedSkipped.map((item) => item.reason))].join(" ")}` : "") +
+        (result.repair.historyError ? ` تعذرت قراءة سجل الجروب: ${result.repair.historyError}` : "") +
+        (result.repair.overdraftUsed ? " استُخدمت سماحية السالب لهذه المرة فقط." : "")
       );
-      await runCommissionAudit();
+      setCommissionAudit(result.repair.audit);
     } catch (reason) {
       setNotice("");
       setError(reason instanceof Error ? reason.message : "تعذر استرجاع الرسائل.");
@@ -578,6 +593,7 @@ export default function AdminHome() {
         `تم تصحيح ${result.repairedJobs} طلباً بإضافة ${result.entriesCreated} حركة خصم وإضافة.`,
         result.insufficientJobs.length ? `لم يُخصم ${result.insufficientJobs.length} طلب لأن الرصيد لا يكفي.` : "",
         result.likedSkipped.length ? `لم يُخصم ${result.likedSkipped.length} لايك: ${[...new Set(result.likedSkipped.map((item) => item.reason))].join(" ")}` : "",
+        result.overdraftUsed ? "استُخدمت سماحية السالب لهذه المرة فقط." : "",
         result.historyError ? `تعذر قراءة سجل الجروب: ${result.historyError}` : "",
         `المتبقي للمراجعة اليدوية: ${result.audit.issueCount}.`
       ].filter(Boolean).join(" "));
