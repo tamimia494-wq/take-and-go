@@ -353,6 +353,48 @@ router.get("/admin/commission-audit", requireAuth("admin"), async (_req, res) =>
   res.json(await runCommissionAudit(prisma));
 });
 
+/**
+ * The newest group messages the bot received, each with what the system made of it: an order, a reply to an order
+ * (and its status and the owner's like), a reaction, or nothing; and its processing state and error. For finding
+ * where recording stopped.
+ */
+router.get("/admin/whatsapp/recent-messages", requireAuth("admin"), async (_req, res) => {
+  const rows = await prisma.whatsAppMessage.findMany({ orderBy: { timestamp: "desc" }, take: 60 });
+  const ids = rows.map((row) => row.id);
+  const [jobs, replies, events] = await Promise.all([
+    prisma.whatsAppJob.findMany({ where: { sourceMessageId: { in: ids } }, select: { sourceMessageId: true, priceDinars: true, status: true, sourceSenderPhone: true } }),
+    prisma.whatsAppReply.findMany({ where: { messageId: { in: ids } }, select: { messageId: true, status: true, approvedAt: true, senderPhone: true, captainId: true } }),
+    prisma.whatsAppWebhookEvent.findMany({ where: { eventId: { in: ids } }, select: { eventId: true, status: true, attempts: true, lastError: true } })
+  ]);
+  const jobById = new Map(jobs.map((job) => [job.sourceMessageId, job]));
+  const replyById = new Map(replies.map((reply) => [reply.messageId, reply]));
+  const eventById = new Map(events.map((event) => [event.eventId, event]));
+  const state = getSocketState();
+  res.json({
+    link: { status: state.status, code: state.code, error: state.error },
+    messages: rows.map((row) => {
+      const record = (row.record ?? {}) as Record<string, unknown>;
+      const reaction = record.reactionMessageData as { text?: string; stanzaId?: string } | undefined;
+      const quoted = record.quotedMessage as { stanzaId?: string } | undefined;
+      const event = eventById.get(row.id);
+      return {
+        id: row.id,
+        at: new Date(row.timestamp * 1000).toISOString(),
+        sender: String(record.senderId ?? row.participant ?? ""),
+        type: String(record.typeMessage ?? ""),
+        text: typeof record.textMessage === "string" ? record.textMessage.slice(0, 160) : null,
+        reaction: reaction?.text ?? null,
+        quotedId: quoted?.stanzaId ?? reaction?.stanzaId ?? null,
+        hasMention: record.hasMention === true,
+        deleted: row.isDeleted,
+        job: jobById.get(row.id) ?? null,
+        reply: replyById.get(row.id) ?? null,
+        event: event ? { status: event.status, attempts: event.attempts, error: event.lastError } : null
+      };
+    })
+  });
+});
+
 /** Pulls the group's messages of the last 24 hours from WhatsApp, then records and charges their commissions. */
 router.post("/admin/whatsapp/recover-24h", requireAuth("admin"), async (_req, res) => {
   try {

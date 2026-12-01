@@ -3,6 +3,7 @@
 import { useCallback, useEffect, useState } from "react";
 import { AllCaptainsWeekSheet, CaptainWeekSheet, NetProfitWeekSheet, WeeklyStatements, dateInputStyle, dateLabelStyle, type AllCaptainsWeek } from "./statement";
 import { DisputesPanel } from "./disputes";
+import { RecentMessagesPanel } from "./recent-messages";
 import { amountInput, blankZero } from "./amount";
 import { ArrowDownLeft, ArrowUpLeft, BadgeCheck, CircleDollarSign, KeyRound, LogOut, RefreshCw, Settings2, ShieldCheck, Trash2, UserRoundPlus, Users, Wallet } from "lucide-react";
 
@@ -984,6 +985,7 @@ export default function AdminHome() {
               />
             )}
           </article>
+          <RecentMessagesPanel token={token} />
           <DisputesPanel token={token} />
           <article className="panel commission-audit-panel">
             <div className="panel-heading"><span className="panel-icon"><BadgeCheck size={19} /></span><div><h2>تدقيق دفتر العمولات</h2><p>مطابقة خصم الكابتن وإضافة صاحب الطلب وعكس الإلغاء. يُخصم تلقائياً كل 5 دقائق أي رد عليه لايك ولم تُخصم عمولته.</p></div></div>
