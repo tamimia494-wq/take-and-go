@@ -391,8 +391,8 @@ async function recoverJobsAndRepliesFromHistory(
     if (job) {
       if (entry.hasMention === true) continue;
       // Replies from accounts that are not active are deleted live, and admins do not take orders.
-      // A low balance does not stop recording: an owner's 👍 on the reply still charges it, even below zero.
       if (!captain || captain.status !== "ACTIVE" || isExcludedAdminPhone(senderPhone)) continue;
+      if (await wasBelowMinimumBalance(captain, createdAt)) continue;
       const existing = await prisma.whatsAppReply.findUnique({ where: { messageId }, select: { id: true } });
       if (existing) continue;
       await prisma.whatsAppReply.create({
@@ -530,11 +530,29 @@ export async function backfillReplyApprovalsFromHistory(count = 300, restoreDrop
   return { jobsRecorded, repliesRecorded, reactionsFound: reactions.length, approvalsRecorded };
 }
 
+/**
+ * True when the captain is below the minimum balance now and was already below it when the message was sent,
+ * read from the ledger. A message sent while the balance was fine is never treated as unauthorized afterwards.
+ */
+async function wasBelowMinimumBalance(
+  captain: { id: string; balanceFils: number },
+  sentAt: Date,
+  requiredFils = requiredCaptainReplyBalanceFils(0)
+): Promise<boolean> {
+  if (captain.balanceFils >= requiredFils) return false;
+  const entryBefore = await prisma.ledgerEntry.findFirst({
+    where: { captainId: captain.id, createdAt: { lte: sentAt } },
+    orderBy: { createdAt: "desc" },
+    select: { balanceAfterFils: true }
+  });
+  return (entryBefore?.balanceAfterFils ?? 0) < requiredFils;
+}
+
 const sweptMessageIds = new Set<string>();
 
 /**
- * Deletes recent replies to orders that live processing missed from a number without an active account. Replies
- * from a captain with a low balance stay, so their commission can be recorded. Order posts and chat are left alone.
+ * Deletes recent replies to orders that live processing missed: replies from a number without an active account,
+ * or sent while the captain's balance did not cover the order's commission. Order posts and chat are left alone.
  */
 export async function sweepUnauthorizedMessages(count = 100): Promise<{ deleted: number; unresolvedSenders: number }> {
   try {
@@ -592,8 +610,10 @@ async function sweepUnauthorizedMessagesOnce(count: number): Promise<{ deleted: 
     if (!quotedJob && !(quotedId && isConfirmation(journalText(entry) ?? ""))) continue;
     const storedReply = await prisma.whatsAppReply.findUnique({ where: { messageId }, select: { status: true } });
     if (storedReply?.status === "CHARGED") continue;
-    // A low balance is never a reason to delete: the reply waits for the owner's 👍 to record its commission.
-    if (captain && captain.status === "ACTIVE") continue;
+    const requiredFils = requiredCaptainReplyBalanceFils(quotedJob?.commissionFils ?? 0);
+    const unauthorized = !captain || captain.status !== "ACTIVE" ||
+      await wasBelowMinimumBalance(captain, new Date(timestamp * 1000), requiredFils);
+    if (!unauthorized) continue;
     try {
       if (await deleteGroupMessage(messageId)) deleted += 1;
       sweptMessageIds.add(messageId);
@@ -664,13 +684,14 @@ async function processIncomingWebhook(webhook: Webhook): Promise<void> {
   if (isConfirmationReply && !quotedJob) {
     // The order's commission is unknown, so only the reserve can be checked; it must not wait for the order.
     const captain = await prisma.captain.findUnique({ where: { phone: senderPhone } });
-    // A low balance never deletes a reply: the owner's 👍 still has to record its commission.
-    if (!excludedAdmin && (!captain || captain.status !== "ACTIVE")) {
-      console.warn(`Deleting confirmation ${messageId}: sender has no active account.`);
+    if (!excludedAdmin && (!captain || captain.status !== "ACTIVE" || !hasSufficientCaptainReplyBalance(captain.balanceFils, 0))) {
+      console.warn(`Deleting confirmation ${messageId}: sender cannot take orders, balance=${captain?.balanceFils ?? "unknown"} fils.`);
       if (await deleteRejectedReplyMessage(messageId)) await notifyDeletion(
         webhook,
         senderPhone,
-        "رقمك غير مسجل في Take & Go أو حسابك غير مفعل. تواصل مع الإدارة لتفعيل حسابك."
+        !captain || captain.status !== "ACTIVE"
+          ? "رقمك غير مسجل في Take & Go أو حسابك غير مفعل. تواصل مع الإدارة لتفعيل حسابك."
+          : `ردّك انحذف لأن رصيدك ${formatJod(captain.balanceFils)} د.أ لا يغطي عمولة الطلب، و${formatJod(CAPTAIN_RESERVED_BALANCE_FILS)} د.أ منه محجوزة لأرضية الجروب. اشحن رصيدك لتتمكن من أخذ الطلبات.`
       );
       return;
     }
@@ -692,18 +713,21 @@ async function processIncomingWebhook(webhook: Webhook): Promise<void> {
         body: text ?? `[${stringValue(data.typeMessage) ?? "message"}]`
       }
     });
-    // Only a number without an active account is deleted. A low balance keeps the reply, so the owner's 👍 can
-    // still record its commission, even below zero.
-    if (!captain || captain.status !== "ACTIVE") {
+    const rejection = !captain || captain.status !== "ACTIVE"
+      ? "unregistered"
+      : !hasSufficientCaptainReplyBalance(captain.balanceFils, job.commissionFils) ? "insufficient" : null;
+    if (rejection) {
       await prisma.whatsAppReply.updateMany({
         where: { messageId, status: "PENDING" },
         data: { status: "REJECTED" }
       });
-      console.warn(`Deleting reply ${messageId}: sender has no active account.`);
+      console.warn(`Deleting reply ${messageId}: sender is ${rejection}, balance=${captain?.balanceFils ?? "unknown"} fils.`);
       if (await deleteRejectedReplyMessage(messageId)) await notifyDeletion(
         webhook,
         senderPhone,
-        "رقمك غير مسجل في Take & Go أو حسابك غير مفعل. تواصل مع الإدارة لتفعيل حسابك."
+        rejection === "unregistered"
+          ? "رقمك غير مسجل في Take & Go أو حسابك غير مفعل. تواصل مع الإدارة لتفعيل حسابك."
+          : `ردّك على الطلب انحذف لأن رصيدك ${formatJod(captain!.balanceFils)} د.أ لا يكفي: عمولة الطلب ${formatJod(job.commissionFils)} د.أ ولازم يضل معك ${formatJod(CAPTAIN_RESERVED_BALANCE_FILS)} د.أ محجوزة لأرضية الجروب، يعني بدك ${formatJod(requiredCaptainReplyBalanceFils(job.commissionFils))} د.أ على الأقل. اشحن رصيدك لتتمكن من أخذ الطلبات.`
       );
     }
     return;

@@ -6,7 +6,10 @@ import { backfillReplyApprovalsFromHistory } from "./whatsapp";
 
 const LIKE_BACKLOG_RUN_ID = "2026-10-25-charge-uncharged-likes";
 const ADMIN_OVERDRAFT_RUN_ID = "2026-12-01-owner-liked-negative-balance-repair-once";
-/** One audit that brings back owner likes the system dropped for a low balance, and charges them below zero. */
+/**
+ * One audit that brings back owner likes the system dropped for a low balance and charges every owner-liked
+ * commission never recorded, even below zero. Afterwards the normal balance rules apply again.
+ */
 const DROPPED_LIKES_RUN_ID = "2026-12-01-restore-low-balance-likes-once";
 
 export async function runCommissionAudit(db: Prisma.TransactionClient | typeof prisma) {
@@ -54,22 +57,21 @@ export async function runCommissionAudit(db: Prisma.TransactionClient | typeof p
 }
 
 /**
- * Takes every owner-liked commission that was never charged, even below a zero balance, and completes any missing
- * debit or credit of a charged job. Those completions preserve balance limits, except once in an explicit admin repair.
+ * Takes every owner-liked commission that was never charged and completes any missing debit or credit of a charged
+ * job. Scheduled runs preserve balance limits; an explicit admin repair may allow a negative balance.
  */
 export async function repairCommissions(historyCount = 300, allowNegativeBalance = false) {
   let history: Awaited<ReturnType<typeof backfillReplyApprovalsFromHistory>> | null = null;
   let historyError: string | null = null;
+  let droppedLikesRestored = false;
   try {
     const backlogPending = !(await prisma.maintenanceRun.findUnique({ where: { id: LIKE_BACKLOG_RUN_ID } }));
     const droppedLikesPending = !(await prisma.maintenanceRun.findUnique({ where: { id: DROPPED_LIKES_RUN_ID } }));
     history = await backfillReplyApprovalsFromHistory(
-      backlogPending || droppedLikesPending ? Math.max(historyCount, 5000) : historyCount,
+      droppedLikesPending ? Math.max(historyCount, 5000) : backlogPending ? Math.max(historyCount, 1000) : historyCount,
       droppedLikesPending
     );
-    if (droppedLikesPending) {
-      await prisma.maintenanceRun.upsert({ where: { id: DROPPED_LIKES_RUN_ID }, update: {}, create: { id: DROPPED_LIKES_RUN_ID } });
-    }
+    droppedLikesRestored = droppedLikesPending;
   } catch (error) {
     historyError = error instanceof Error ? error.message : String(error);
   }
@@ -77,7 +79,11 @@ export async function repairCommissions(historyCount = 300, allowNegativeBalance
     const backlogDone = await tx.maintenanceRun.findUnique({ where: { id: LIKE_BACKLOG_RUN_ID } });
     const overdraftUsed = allowNegativeBalance &&
       !(await tx.maintenanceRun.findUnique({ where: { id: ADMIN_OVERDRAFT_RUN_ID } }));
-    const likes = await chargeApprovedUnchargedReplies(tx, true);
+    // Claimed inside the transaction so the below-zero charge of the one-time audit happens exactly once.
+    const droppedLikesAudit = droppedLikesRestored &&
+      !(await tx.maintenanceRun.findUnique({ where: { id: DROPPED_LIKES_RUN_ID } }));
+    if (droppedLikesAudit) await tx.maintenanceRun.create({ data: { id: DROPPED_LIKES_RUN_ID } });
+    const likes = await chargeApprovedUnchargedReplies(tx, overdraftUsed || droppedLikesAudit);
     if (!backlogDone) await tx.maintenanceRun.create({ data: { id: LIKE_BACKLOG_RUN_ID } });
     const audit = await runCommissionAudit(tx);
     const runAt = Date.now();

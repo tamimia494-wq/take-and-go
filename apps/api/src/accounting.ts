@@ -101,8 +101,7 @@ export async function processJobReaction(replyMessageId: string): Promise<Proces
       where: {
         id: reply.captain.id,
         status: "ACTIVE",
-        // The owner's 👍 always takes the commission, even when it leaves the captain below zero.
-        ...commissionDebitBalanceFilter(reply.job.commissionFils, true)
+        ...commissionDebitBalanceFilter(reply.job.commissionFils, false)
       },
       data: { balanceFils: { decrement: reply.job.commissionFils } }
     });
@@ -117,12 +116,12 @@ export async function processJobReaction(replyMessageId: string): Promise<Proces
           status: reply.status === ReplyStatus.CANCELED ? ReplyStatus.CANCELED : ReplyStatus.REJECTED,
           approvedAt: null,
           approvedByPhone: null,
+          // Stops the history backfill from bringing this like back after a later top-up.
           likeRemovedAt: new Date()
         }
       });
-      // Only an account deactivated since the check above gets here; the balance never blocks a liked reply.
       return {
-        result: "unregistered",
+        result: "insufficient",
         amountFils: reply.job.commissionFils,
         category: reply.job.category,
         priceDinars: reply.job.priceDinars
@@ -224,9 +223,9 @@ export type ApprovedReplyCharge = { jobId: string; replyId: string; captainId: s
 type SkippedApproval = { jobId: string; replyId: string; reason: string };
 
 /**
- * Charges the earliest reply on a pending job that the owner approved with 👍 from an active captain. The owner's
- * like takes the commission even when the captain's balance goes below zero; only a captain whose account is not
- * active loses the like, and the job moves on to the next one.
+ * Charges the earliest reply on a pending job that the owner approved with 👍 and whose active captain can cover
+ * the commission. A liked captain who cannot loses the like, and the job moves on to the next one. The one-time
+ * backlog charge passes `force` to take likes that were never charged regardless of balance or account status.
  */
 async function chargeNextApprovedReply(
   tx: Prisma.TransactionClient,
@@ -272,12 +271,11 @@ async function chargeNextApprovedReply(
           status: reply.status === ReplyStatus.CANCELED ? ReplyStatus.CANCELED : ReplyStatus.REJECTED,
           approvedAt: null,
           approvedByPhone: null,
+          // Stops the history backfill from bringing this like back after a later top-up.
           likeRemovedAt: new Date()
         }
       });
-      skipped.push({ jobId, replyId: reply.id, reason: allowNegativeBalance
-        ? "حساب الكابتن غير مفعل."
-        : "حساب الكابتن غير مفعل أو رصيده لا يغطي عمولة الطلب مع إبقاء 0.5 د.أ محجوزة." });
+      skipped.push({ jobId, replyId: reply.id, reason: "حساب الكابتن غير مفعل أو رصيده لا يغطي عمولة الطلب مع إبقاء 0.5 د.أ محجوزة." });
       continue;
     }
     const captain = await tx.captain.findUniqueOrThrow({ where: { id: reply.captainId } });
@@ -294,7 +292,7 @@ export function commissionDebitBalanceFilter(amountFils: number, allowNegativeBa
 
 export async function chargeApprovedUnchargedReplies(
   tx: Prisma.TransactionClient,
-  allowNegativeBalance = true
+  allowNegativeBalance = false
 ): Promise<{
   charged: ApprovedReplyCharge[];
   skipped: SkippedApproval[];
@@ -419,7 +417,7 @@ export async function removeJobLike(replyMessageId: string): Promise<LikeRemoval
       where: { id: reply.jobId },
       data: { status: JobStatus.PENDING }
     });
-    const next = await chargeNextApprovedReply(tx, reply.jobId, [], true);
+    const next = await chargeNextApprovedReply(tx, reply.jobId, [], false);
     return next
       ? { result: "transferred", fromCaptainId: reply.captainId, toCaptainId: next.captainId, amountFils: next.amountFils }
       : { result: "released", fromCaptainId: reply.captainId, amountFils: reply.job.commissionFils };
