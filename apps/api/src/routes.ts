@@ -111,27 +111,7 @@ router.post("/captain/activate", requireAuth("captain"), async (req, res) => {
       }
     });
     if (activated.count !== 1) return null;
-
-    const idempotencyKey = `activation-bonus:${captain.id}`;
-    const existingBonus = await tx.ledgerEntry.findUnique({ where: { idempotencyKey } });
-    if (!existingBonus) {
-      const account = await tx.captain.update({
-        where: { id: captain.id },
-        data: { balanceFils: { increment: 1000 } }
-      });
-      await tx.ledgerEntry.create({
-        data: {
-          captainId: account.id,
-          type: LedgerType.CREDIT,
-          amountFils: 1000,
-          balanceAfterFils: account.balanceFils,
-          description: "مكافأة تفعيل الحساب لأول مرة",
-          idempotencyKey
-        }
-      });
-      return account;
-    }
-
+    // Accounts start and activate with a zero balance; money only comes from top-ups.
     return tx.captain.findUniqueOrThrow({ where: { id: captain.id } });
   });
   if (!updated) {
@@ -599,49 +579,6 @@ router.post("/admin/captain-account-requests/:id/review", requireAuth("admin"), 
     }
     throw error;
   }
-});
-
-router.post("/admin/captains/initial-credit", requireAuth("admin"), async (_req, res) => {
-  const credited = await prisma.$transaction(async (tx) => {
-    const candidates = await tx.$queryRaw<Array<{ id: string }>>`
-      SELECT c.id
-      FROM "Captain" c
-      WHERE NOT EXISTS (
-        SELECT 1
-        FROM "LedgerEntry" l
-        WHERE l."captainId" = c.id
-          AND l."idempotencyKey" = 'activation-bonus:' || c.id
-      )
-      FOR UPDATE
-    `;
-
-    let count = 0;
-    for (const candidate of candidates) {
-      const idempotencyKey = `activation-bonus:${candidate.id}`;
-      const existingBonus = await tx.ledgerEntry.findUnique({ where: { idempotencyKey } });
-      if (existingBonus) continue;
-
-      const captain = await tx.captain.update({
-        where: { id: candidate.id },
-        data: { balanceFils: { increment: 1000 } }
-      });
-      await tx.ledgerEntry.create({
-        data: {
-          captainId: captain.id,
-          type: LedgerType.CREDIT,
-          amountFils: 1000,
-          balanceAfterFils: captain.balanceFils,
-          description: "رصيد تفعيل أولي لمرة واحدة",
-          idempotencyKey
-        }
-      });
-      count += 1;
-    }
-
-    return count;
-  }, { timeout: 60_000 });
-
-  res.json({ creditedAccounts: credited, amountJodPerAccount: 1 });
 });
 
 router.get("/admin/whatsapp/diagnose", requireAuth("admin"), async (req, res) => {
