@@ -437,10 +437,12 @@ async function connect(lib: Baileys): Promise<void> {
       if (sessionUnusable) {
         consecutiveSessionErrors += 1;
         if (consecutiveSessionErrors >= SESSION_ERROR_CONFIRMATIONS) {
-          status = "logged_out";
-          lastQr = null;
-          void prisma.whatsAppAuthKey.deleteMany({}).catch(() => undefined);
-          console.warn(`WhatsApp session is no longer valid (code ${code}); link it again from the dashboard.`);
+          // The saved session is kept, never wiped automatically: a transient error must not unlink the bot. It retries
+          // every 5 minutes, and a fresh QR link from the dashboard replaces the session when it is really gone.
+          status = "not_linked";
+          console.warn(`WhatsApp rejected the session (code ${code}); retrying every 5 minutes without unlinking.`);
+          consecutiveSessionErrors = 0;
+          scheduleReconnect(5 * 60_000);
           return;
         }
         console.warn(`WhatsApp rejected the session (code ${code}, ${consecutiveSessionErrors}/${SESSION_ERROR_CONFIRMATIONS}); trying again before unlinking.`);
